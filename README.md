@@ -47,13 +47,36 @@ npm run lint
 npm run build
 ```
 
-## Vercel'e Deploy
+## Güvenlik ve Giriş Ayarları
 
-Bu proje tamamen istemci tarafında çalışan statik/SSR uyumlu bir Next.js uygulamasıdır; ekstra ortam değişkeni veya veritabanı gerektirmez.
+Uygulama, Next.js 16 `src/proxy.ts` üzerinden tüm sayfaları ve `/api/*` uç noktalarını (giriş/çıkış rotaları hariç) sunucu tarafında korur. **Şifre asla GitHub deposunda tutulmaz.**
+
+### Ortam Değişkenleri (`.env.local` veya Vercel)
+
+1. Kendi bilgisayarınızda güçlü bir `scrypt` şifre özeti ve oturum anahtarı üretin:
+   ```bash
+   node scripts/hash-password.mjs "<sifreniz>"
+   ```
+2. Çıktıdaki iki değişkeni:
+   - Yerel geliştirme için `.env.local` dosyasına (`.gitignore` tarafından yoksayılır),
+   - Canlı yayın için **Vercel → Project Settings → Environment Variables** bölümüne ekleyin:
+     - `APP_PASSWORD_HASH` (önerilen, `scrypt:<saltHex>:<keyHex>`) — veya alternatif olarak `APP_PASSWORD`
+     - `AUTH_SESSION_SECRET` (rastgele 64 karakter hex)
+3. Ortam değişkenlerini ekledikten sonra Vercel'de **Redeploy** yapın.
+
+### Güvenlik Önlemleri
+
+- **Şifre Doğrulama**: `scrypt` + sabit zamanlı (`crypto.timingSafeEqual`) karşılaştırma; ortam değişkeni yoksa fail-closed çalışır.
+- **İmzalı Oturum**: Web Crypto API HMAC-SHA256 ile imzalanan `HttpOnly`, `SameSite=Lax`, production'da `Secure` çerez (`12 saat` veya `7 gün`).
+- **Brute-Force Koruması**: IP başına 15 dakikada maksimum 5 hatalı deneme, aşımında HTTP `429` kilitleme ve hatalı denemede 250ms gecikme.
+- **Ek Katmanlar**: CSRF Origin/Host kontrolü, open-redirect koruması, `poweredByHeader: false` ve güvenlik başlıkları (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`).
+
+## Vercel'e Deploy
 
 1. [Vercel → Add New Project](https://vercel.com/new) sayfasını açın.
 2. Bu GitHub reposunu (`cadaix/rasyon-hesaplayici`) seçip **Import** edin.
-3. Varsayılan Next.js ayarlarıyla **Deploy** butonuna tıklayın.
+3. Yukarıdaki `APP_PASSWORD_HASH` ve `AUTH_SESSION_SECRET` ortam değişkenlerini ekleyin.
+4. **Deploy** butonuna tıklayın.
 
 ## Bilimsel Uyarı
 

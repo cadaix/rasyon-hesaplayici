@@ -1,8 +1,9 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { BookOpen, Calculator, Sprout, Wheat } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import { BookOpen, Calculator, LogOut, Sprout, Wheat } from 'lucide-react';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Rasyon Hazırla', icon: Calculator },
@@ -12,6 +13,23 @@ const NAV_ITEMS = [
 
 export default function Header() {
   const pathname = usePathname();
+  const router = useRouter();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  if (pathname === '/giris') {
+    return null;
+  }
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setLoggingOut(false);
+      router.replace('/giris');
+      router.refresh();
+    }
+  };
 
   return (
     <header className="site-header">
@@ -44,6 +62,17 @@ export default function Header() {
 
         <div className="header-actions">
           <span className="header-meta-tag">NRC 2001 · 2007 · 2016</span>
+          <button
+            type="button"
+            id="btn-logout"
+            className="btn btn-secondary btn-sm btn-logout"
+            disabled={loggingOut}
+            onClick={() => void handleLogout()}
+            title="Güvenli çıkış yap"
+          >
+            <LogOut size={14} />
+            <span>Çıkış</span>
+          </button>
         </div>
       </div>
     </header>
