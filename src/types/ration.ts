@@ -59,6 +59,12 @@ export interface FeedItem {
   naPct: number;
   /** Birim fiyat (₺ / kg taze) */
   pricePerKgAsFed: number;
+  /** Fiyatın kaynağı: internetten canlı, baz referans veya kullanıcı özel girişi */
+  priceOrigin?: 'live' | 'reference' | 'custom';
+  /** Kısa fiyat kaynak adı */
+  priceSource?: string;
+  /** Fiyatın güncellendiği tarih (GG.AA.YYYY) */
+  priceUpdatedAt?: string;
   /** Genel rasyonda önerilen maksimum oran (% KM) */
   maxPctDmGeneral: number;
   /** Genç hayvanlarda (buzağı, kuzu, oğlak) önerilen maksimum oran (% KM) */
@@ -302,4 +308,19 @@ export interface SavedRation {
 
 export interface CustomFeedOverrides {
   [feedId: string]: Partial<FeedItem>;
+}
+
+export interface LivePriceQuote {
+  feedId: string;
+  pricePerKgAsFed: number;
+  source: string;
+  updatedAt: string;
+  origin: 'live' | 'reference';
+}
+
+export interface LivePricesResponse {
+  fetchedAt: string;
+  liveCount: number;
+  sourcesChecked: string[];
+  quotes: Record<string, LivePriceQuote>;
 }

@@ -125,15 +125,17 @@ export function optimizeRation(
   }
 
   const n = activeFeeds.length;
-  // Ölçekleme faktörü: küçükbaşta maliyetler ~10x küçük olduğundan ceza ağırlıklarını
-  // hayvanın günlük KM ölçeğine normalize ediyoruz.
+  // Ölçekleme faktörü: küçükbaşta KM ölçeğine, TL fiyat artışlarına karşı da ortalama yem KM fiyatına normalize edilir.
+  const rawCostsDm = activeFeeds.map((f) => f.pricePerKgAsFed / (f.dmPct / 100));
+  const avgCostDm = rawCostsDm.reduce((s, v) => s + v, 0) / Math.max(1, n);
+  const priceNorm = Math.max(1.6, avgCostDm / 12);
   const dmiScale = Math.max(0.5, targets.dmiTargetKg);
   const costFactor = mode === 'cost' ? 1.0 : 0.12;
-  const penScale = (mode === 'cost' ? 1.0 : 6.0) * dmiScale;
+  const penScale = (mode === 'cost' ? 1.0 : 6.0) * dmiScale * priceNorm;
 
   // Karar değişkenleri: x_j = j. yemin günlük KM miktarı (kg DM)
-  const feedCostsDm = activeFeeds.map(
-    (f) => (f.pricePerKgAsFed / (f.dmPct / 100)) * costFactor + 0.001 // minik tie-breaker
+  const feedCostsDm = rawCostsDm.map(
+    (costDm) => costDm * costFactor + 0.001 // minik tie-breaker
   );
 
   const rows: RowSpec[] = [];
@@ -165,9 +167,9 @@ export function optimizeRation(
   });
   rows.push({
     coeffs: energyVals,
-    rhs: targets.energyTargetMcal * (stage.isDryCow ? 1.04 : 1.07),
+    rhs: targets.energyTargetMcal * (stage.isDryCow ? 1.02 : 1.03),
     kind: 'le',
-    penalty: ((stage.isDryCow ? 210 : 95) / eScale) * penScale,
+    penalty: ((stage.isDryCow ? 220 : 120) / eScale) * penScale,
   });
 
   // 3. Ham Protein (g/gün) alt ve üst sınırları (normalize: /100 => kg değil 100g)
@@ -181,9 +183,9 @@ export function optimizeRation(
   });
   rows.push({
     coeffs: cpVals,
-    rhs: (targets.cpTargetG / 100) * 1.14,
+    rhs: (targets.cpTargetG / 100) * 1.05,
     kind: 'le',
-    penalty: (55 / cpScale) * penScale,
+    penalty: (85 / cpScale) * penScale,
   });
 
   // 4. NDF alt ve üst sınırı (doğrusal oran kısıtı)

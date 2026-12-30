@@ -7,18 +7,24 @@ import FeedSelectorTable from '@/components/FeedSelectorTable';
 import NutrientTargetsPanel from '@/components/NutrientTargetsPanel';
 import RationAnalysisPanel from '@/components/RationAnalysisPanel';
 import SavedRationsModal from '@/components/SavedRationsModal';
-import { DEFAULT_FEEDS } from '@/data/feeds';
+import { BASELINE_PRICE_DATE, DEFAULT_FEEDS } from '@/data/feeds';
 import { createDefaultProfile, getStageById, getStagesFor } from '@/data/stages';
 import { optimizeRation } from '@/lib/optimizer';
 import { analyzeRation } from '@/lib/rationCalc';
 import { calculateNutrientTargets } from '@/lib/requirements';
 import {
+  clearAllPriceOverrides,
+  clearFeedPriceOverride,
+  getCustomPriceOverrideCount,
   getMergedFeeds,
+  isMarketCacheFresh,
   loadCustomFeeds,
   loadFeedOverrides,
+  loadMarketPrices,
   loadSavedRations,
   saveCustomFeeds,
   saveFeedOverrides,
+  saveMarketPrices,
   saveRationsList,
 } from '@/lib/storage';
 import {
@@ -26,6 +32,7 @@ import {
   FarmPreset,
   FeedItem,
   FeedSelection,
+  LivePricesResponse,
   OptimizationMode,
   OptimizationResult,
   OverrideableTargetKey,
@@ -75,16 +82,76 @@ export default function RationWorkbench() {
   const [lastOptResult, setLastOptResult] = useState<OptimizationResult | null>(init.initialOpt);
   const [savedRations, setSavedRations] = useState<SavedRation[]>([]);
 
+  const [priceRefreshing, setPriceRefreshing] = useState(false);
+  const [priceUpdatedAt, setPriceUpdatedAt] = useState(BASELINE_PRICE_DATE);
+  const [livePriceCount, setLivePriceCount] = useState(0);
+  const [customPriceCount, setCustomPriceCount] = useState(0);
+
   const [feedModalOpen, setFeedModalOpen] = useState(false);
   const [editingFeed, setEditingFeed] = useState<FeedItem | undefined>(undefined);
   const [savedModalOpen, setSavedModalOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((current) => (current === msg ? null : current));
+    }, 3000);
+  };
+
+  const syncPriceMeta = (merged: FeedItem[]) => {
+    setLivePriceCount(merged.filter((f) => f.priceOrigin === 'live').length);
+    setCustomPriceCount(getCustomPriceOverrideCount());
+    const cache = loadMarketPrices();
+    if (cache?.fetchedAt) {
+      const d = new Date(cache.fetchedAt);
+      if (Number.isFinite(d.getTime())) {
+        setPriceUpdatedAt(
+          new Intl.DateTimeFormat('tr-TR', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            timeZone: 'Europe/Istanbul',
+          }).format(d)
+        );
+      }
+    } else {
+      setPriceUpdatedAt(BASELINE_PRICE_DATE);
+    }
+  };
+
+  const fetchLatestPrices = async (silent: boolean) => {
+    setPriceRefreshing(true);
+    try {
+      const res = await fetch('/api/feed-prices');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as LivePricesResponse;
+      saveMarketPrices(data);
+      const merged = getMergedFeeds();
+      setFeeds(merged);
+      syncPriceMeta(merged);
+      if (!silent) {
+        if (data.liveCount > 0) {
+          showToast(`${data.liveCount} yem fiyatı internetten güncellendi (özel fiyatlar korundu).`);
+        } else {
+          showToast('Canlı borsa bağlantısı alınamadı; Aralık 2026 referans fiyatları kullanılıyor.');
+        }
+      }
+    } catch {
+      if (!silent) {
+        showToast('Fiyat güncellemesi sırasında bağlantı hatası oluştu; mevcut fiyatlar korundu.');
+      }
+    } finally {
+      setPriceRefreshing(false);
+    }
+  };
 
   // localStorage'dan özel yemler, fiyat/analiz düzenlemeleri ve kayıtlı rasyonları yükle
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const merged = getMergedFeeds();
       setFeeds(merged);
+      syncPriceMeta(merged);
       setSelections((prev) => {
         const existingIds = new Set(prev.map((s) => s.feedId));
         const additions = merged
@@ -93,16 +160,15 @@ export default function RationWorkbench() {
         return additions.length > 0 ? [...prev, ...additions] : prev;
       });
       setSavedRations(loadSavedRations());
+
+      const cached = loadMarketPrices();
+      if (!isMarketCacheFresh(cached)) {
+        void fetchLatestPrices(true);
+      }
     }, 0);
     return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => {
-      setToastMsg((current) => (current === msg ? null : current));
-    }, 3000);
-  };
 
   const targets = useMemo(
     () => calculateNutrientTargets(profile, targetOverrides),
@@ -219,16 +285,46 @@ export default function RationWorkbench() {
   };
 
   const handlePriceChange = (feedId: string, price: number) => {
-    setFeeds((prev) => prev.map((f) => (f.id === feedId ? { ...f, pricePerKgAsFed: price } : f)));
     const isDefault = DEFAULT_FEEDS.some((f) => f.id === feedId);
     if (isDefault) {
       const overrides = loadFeedOverrides();
-      overrides[feedId] = { ...(overrides[feedId] ?? {}), pricePerKgAsFed: price };
+      overrides[feedId] = {
+        ...(overrides[feedId] ?? {}),
+        pricePerKgAsFed: price,
+        priceOrigin: 'custom',
+        priceSource: 'Özel (Siz)',
+      };
       saveFeedOverrides(overrides);
+      const merged = getMergedFeeds();
+      setFeeds(merged);
+      syncPriceMeta(merged);
     } else {
-      const custom = loadCustomFeeds().map((f) => (f.id === feedId ? { ...f, pricePerKgAsFed: price } : f));
+      const custom = loadCustomFeeds().map((f) =>
+        f.id === feedId ? { ...f, pricePerKgAsFed: price } : f
+      );
       saveCustomFeeds(custom);
+      setFeeds((prev) => prev.map((f) => (f.id === feedId ? { ...f, pricePerKgAsFed: price } : f)));
     }
+    setLastOptResult(null);
+  };
+
+  const handleResetFeedPrice = (feedId: string) => {
+    clearFeedPriceOverride(feedId);
+    const merged = getMergedFeeds();
+    setFeeds(merged);
+    syncPriceMeta(merged);
+    setLastOptResult(null);
+    const item = merged.find((f) => f.id === feedId);
+    showToast(`${item?.shortName ?? 'Yem'} piyasa fiyatına döndürüldü.`);
+  };
+
+  const handleResetAllPrices = () => {
+    clearAllPriceOverrides();
+    const merged = getMergedFeeds();
+    setFeeds(merged);
+    syncPriceMeta(merged);
+    setLastOptResult(null);
+    showToast('Tüm özel fiyatlar güncel piyasa fiyatlarına döndürüldü.');
   };
 
   const handleApplyPreset = (preset: FarmPreset) => {
@@ -381,6 +477,13 @@ export default function RationWorkbench() {
             selections={selections}
             lastOptResult={lastOptResult}
             optMode={optMode}
+            priceRefreshing={priceRefreshing}
+            priceUpdatedAt={priceUpdatedAt}
+            livePriceCount={livePriceCount}
+            customPriceCount={customPriceCount}
+            onRefreshPrices={() => void fetchLatestPrices(false)}
+            onResetFeedPrice={handleResetFeedPrice}
+            onResetAllPrices={handleResetAllPrices}
             onOptModeChange={setOptMode}
             onOptimize={() => runOptimize(profile, targetOverrides, feeds, selections, optMode)}
             onToggleFeed={handleToggleFeed}

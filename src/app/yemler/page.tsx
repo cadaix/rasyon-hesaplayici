@@ -2,16 +2,22 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import CustomFeedModal from '@/components/CustomFeedModal';
-import { DEFAULT_FEEDS, FEED_CATEGORY_LABELS, FEED_CATEGORY_SHORT } from '@/data/feeds';
+import { BASELINE_PRICE_DATE, DEFAULT_FEEDS, FEED_CATEGORY_LABELS, FEED_CATEGORY_SHORT } from '@/data/feeds';
 import {
+  clearAllPriceOverrides,
+  clearFeedPriceOverride,
+  getCustomPriceOverrideCount,
   getMergedFeeds,
+  isMarketCacheFresh,
   loadCustomFeeds,
   loadFeedOverrides,
+  loadMarketPrices,
   saveCustomFeeds,
   saveFeedOverrides,
+  saveMarketPrices,
 } from '@/lib/storage';
-import { FeedCategory, FeedItem } from '@/types/ration';
-import { Check, Edit3, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { FeedCategory, FeedItem, LivePricesResponse } from '@/types/ration';
+import { Check, Edit3, Plus, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react';
 
 const CATS: ('all' | FeedCategory)[] = ['all', 'forage', 'grain', 'protein', 'compound', 'mineral'];
 
@@ -23,17 +29,75 @@ export default function FeedsLibraryPage() {
   const [editingFeed, setEditingFeed] = useState<FeedItem | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setFeeds(getMergedFeeds());
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
+  const [priceRefreshing, setPriceRefreshing] = useState(false);
+  const [priceUpdatedAt, setPriceUpdatedAt] = useState(BASELINE_PRICE_DATE);
+  const [livePriceCount, setLivePriceCount] = useState(0);
+  const [customPriceCount, setCustomPriceCount] = useState(0);
 
   const showToast = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((c) => (c === msg ? null : c)), 3000);
   };
+
+  const syncPriceMeta = (merged: FeedItem[]) => {
+    setLivePriceCount(merged.filter((f) => f.priceOrigin === 'live').length);
+    setCustomPriceCount(getCustomPriceOverrideCount());
+    const cache = loadMarketPrices();
+    if (cache?.fetchedAt) {
+      const d = new Date(cache.fetchedAt);
+      if (Number.isFinite(d.getTime())) {
+        setPriceUpdatedAt(
+          new Intl.DateTimeFormat('tr-TR', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            timeZone: 'Europe/Istanbul',
+          }).format(d)
+        );
+      }
+    } else {
+      setPriceUpdatedAt(BASELINE_PRICE_DATE);
+    }
+  };
+
+  const fetchLatestPrices = async (silent: boolean) => {
+    setPriceRefreshing(true);
+    try {
+      const res = await fetch('/api/feed-prices');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as LivePricesResponse;
+      saveMarketPrices(data);
+      const merged = getMergedFeeds();
+      setFeeds(merged);
+      syncPriceMeta(merged);
+      if (!silent) {
+        if (data.liveCount > 0) {
+          showToast(`${data.liveCount} yem fiyatı internetten güncellendi.`);
+        } else {
+          showToast('Canlı borsa verisine ulaşılamadı; Aralık 2026 referans fiyatları kullanılıyor.');
+        }
+      }
+    } catch {
+      if (!silent) {
+        showToast('Bağlantı hatası nedeniyle mevcut fiyatlar korundu.');
+      }
+    } finally {
+      setPriceRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const merged = getMergedFeeds();
+      setFeeds(merged);
+      syncPriceMeta(merged);
+      if (!isMarketCacheFresh(loadMarketPrices())) {
+        void fetchLatestPrices(true);
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -46,21 +110,28 @@ export default function FeedsLibraryPage() {
 
   const handleSave = (feed: FeedItem, isNew: boolean) => {
     if (isNew) {
-      const nextCustom = [...loadCustomFeeds(), feed];
+      const nextCustom = [...loadCustomFeeds(), { ...feed, priceOrigin: 'custom' as const, priceSource: 'Özel Yem' }];
       saveCustomFeeds(nextCustom);
-      setFeeds((p) => [...p, feed]);
+      setFeeds((p) => [...p, { ...feed, priceOrigin: 'custom', priceSource: 'Özel Yem' }]);
       showToast(`"${feed.name}" kütüphaneye eklendi.`);
     } else {
       const isDefault = DEFAULT_FEEDS.some((d) => d.id === feed.id);
       if (isDefault) {
         const overrides = loadFeedOverrides();
-        overrides[feed.id] = { ...feed };
+        overrides[feed.id] = {
+          ...feed,
+          priceOrigin: 'custom',
+          priceSource: 'Özel (Siz)',
+        };
         saveFeedOverrides(overrides);
+        const merged = getMergedFeeds();
+        setFeeds(merged);
+        syncPriceMeta(merged);
       } else {
         const nextCustom = loadCustomFeeds().map((c) => (c.id === feed.id ? feed : c));
         saveCustomFeeds(nextCustom);
+        setFeeds((p) => p.map((item) => (item.id === feed.id ? feed : item)));
       }
-      setFeeds((p) => p.map((item) => (item.id === feed.id ? feed : item)));
       showToast(`"${feed.name}" güncellendi.`);
     }
     setModalOpen(false);
@@ -74,11 +145,29 @@ export default function FeedsLibraryPage() {
     showToast(`"${feed.name}" silindi.`);
   };
 
+  const handleResetFeedPrice = (feedId: string) => {
+    clearFeedPriceOverride(feedId);
+    const merged = getMergedFeeds();
+    setFeeds(merged);
+    syncPriceMeta(merged);
+    showToast('Fiyat güncel piyasa değerine döndürüldü.');
+  };
+
+  const handleResetAllPrices = () => {
+    clearAllPriceOverrides();
+    const merged = getMergedFeeds();
+    setFeeds(merged);
+    syncPriceMeta(merged);
+    showToast('Özel fiyatlar piyasa değerlerine döndürüldü.');
+  };
+
   const handleResetDefaults = () => {
     if (!window.confirm('Varsayılan yem analizleri ve fiyat değişiklikleri sıfırlansın mı? Özel eklediğiniz yemler korunur.')) return;
     saveFeedOverrides({});
-    setFeeds([...DEFAULT_FEEDS, ...loadCustomFeeds()]);
-    showToast('Varsayılan NRC değerleri geri yüklendi.');
+    const merged = getMergedFeeds();
+    setFeeds(merged);
+    syncPriceMeta(merged);
+    showToast('Varsayılan NRC değerleri ve piyasa fiyatları geri yüklendi.');
   };
 
   return (
@@ -88,7 +177,7 @@ export default function FeedsLibraryPage() {
           <h1 className="page-title">Yem Hammaddeleri Kütüphanesi</h1>
           <p className="page-subtitle">
             Arpa, buğday, mısır, yonca, küspeler, fabrikasyon yemler, melas ve minerallerin NRC/INRA kuru madde
-            bazlı besin analizleri. Kendi laboratuvar sonuçlarınızı veya güncel fiyatlarınızı düzenleyebilirsiniz.
+            bazlı besin analizleri ve güncel Türkiye piyasa fiyatları. İstediğiniz yemi düzenleyebilirsiniz.
           </p>
         </div>
 
@@ -113,6 +202,40 @@ export default function FeedsLibraryPage() {
 
       <section className="card">
         <div className="card-body">
+          {/* Piyasa Fiyatları Şeridi */}
+          <div className="market-price-bar">
+            <div className="market-price-info">
+              <span className={`market-dot ${livePriceCount > 0 ? 'live' : 'ref'}`} aria-hidden="true" />
+              <span>
+                <strong>Piyasa Fiyatları</strong> · {priceUpdatedAt}
+                {livePriceCount > 0 ? ` · ${livePriceCount} canlı borsa` : ' · Aralık 2026 ref.'}
+                {' · Elle düzenlediğiniz fiyatlar korunur'}
+              </span>
+            </div>
+            <div className="market-price-actions">
+              {customPriceCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={handleResetAllPrices}
+                >
+                  <RotateCcw size={13} />
+                  Özel Fiyatları Sıfırla ({customPriceCount})
+                </button>
+              )}
+              <button
+                type="button"
+                id="btn-refresh-prices"
+                className="btn btn-secondary btn-xs"
+                disabled={priceRefreshing}
+                onClick={() => void fetchLatestPrices(false)}
+              >
+                <RefreshCw size={13} className={priceRefreshing ? 'spin' : ''} />
+                {priceRefreshing ? 'Güncelleniyor...' : 'İnternetten Güncelle'}
+              </button>
+            </div>
+          </div>
+
           <div className="filter-row">
             <div className="category-pills">
               {CATS.map((cat) => (
@@ -188,8 +311,42 @@ export default function FeedsLibraryPage() {
                     <td className="num mono">{feed.pPct.toFixed(2)}</td>
                     <td className="num mono">{feed.kPct.toFixed(2)}</td>
                     <td className="num mono">%{feed.maxPctDmGeneral}</td>
-                    <td className="num mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>
-                      {feed.pricePerKgAsFed.toFixed(2)}
+                    <td className="num">
+                      <div className="price-cell-wrap">
+                        <span className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>
+                          {feed.pricePerKgAsFed.toFixed(2)}
+                        </span>
+                        <div className="price-origin-row">
+                          {feed.priceOrigin === 'custom' && !feed.isCustom ? (
+                            <>
+                              <span className="price-origin-badge custom">Özel</span>
+                              <button
+                                type="button"
+                                className="price-reset-btn"
+                                title="Piyasa fiyatına döndür"
+                                aria-label={`${feed.name} fiyatını piyasa fiyatına döndür`}
+                                onClick={() => handleResetFeedPrice(feed.id)}
+                              >
+                                <RotateCcw size={10} />
+                              </button>
+                            </>
+                          ) : feed.priceOrigin === 'live' ? (
+                            <span
+                              className="price-origin-badge live"
+                              title={`Canlı: ${feed.priceSource} (${feed.priceUpdatedAt})`}
+                            >
+                              Canlı · {feed.priceSource}
+                            </span>
+                          ) : (
+                            <span
+                              className="price-origin-badge reference"
+                              title={`${feed.priceSource ?? 'Piyasa Ref.'} (${feed.priceUpdatedAt ?? priceUpdatedAt})`}
+                            >
+                              {feed.isCustom ? 'Özel Yem' : feed.priceSource ?? 'Piyasa Ref.'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <button
@@ -220,7 +377,7 @@ export default function FeedsLibraryPage() {
             </table>
           </div>
           <p style={{ fontSize: '0.77rem', color: 'var(--text-muted)', marginTop: 12 }}>
-            Not: Tüm besin oranları ve enerji değerleri (ME/NEL Mcal/kg) <strong>Kuru Madde (KM)</strong> bazında gösterilmiştir. Fiyatlar taze (yediği formda) ₺/kg üzerindendir. Burada yaptığınız düzenlemeler rasyon hesaplayıcıya anında yansır.
+            Not: Tüm besin oranları ve enerji değerleri (ME/NEL Mcal/kg) <strong>Kuru Madde (KM)</strong> bazında gösterilmiştir. Fiyatlar taze (yediği formda) ₺/kg üzerindendir. Canlı fiyatlar TÜRİB, Bor Şeker, Adana TB, Samsun TB ve Fon.org.tr üzerinden çekilir; erişilemeyen kalemlerde Aralık 2026 referansları kullanılır.
           </p>
         </div>
       </section>

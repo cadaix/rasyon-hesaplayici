@@ -11,7 +11,7 @@ import {
   OptimizationMode,
   OptimizationResult,
 } from '@/types/ration';
-import { CheckCircle2, Edit3, Plus, Search, Sparkles, TriangleAlert } from 'lucide-react';
+import { CheckCircle2, Edit3, Plus, RefreshCw, RotateCcw, Search, Sparkles, TriangleAlert } from 'lucide-react';
 
 interface FeedSelectorTableProps {
   profile: AnimalProfile;
@@ -19,6 +19,13 @@ interface FeedSelectorTableProps {
   selections: FeedSelection[];
   lastOptResult: OptimizationResult | null;
   optMode: OptimizationMode;
+  priceRefreshing: boolean;
+  priceUpdatedAt: string;
+  livePriceCount: number;
+  customPriceCount: number;
+  onRefreshPrices: () => void;
+  onResetFeedPrice: (feedId: string) => void;
+  onResetAllPrices: () => void;
   onOptModeChange: (mode: OptimizationMode) => void;
   onOptimize: () => void;
   onToggleFeed: (feedId: string, enabled: boolean) => void;
@@ -47,6 +54,13 @@ export default function FeedSelectorTable({
   selections,
   lastOptResult,
   optMode,
+  priceRefreshing,
+  priceUpdatedAt,
+  livePriceCount,
+  customPriceCount,
+  onRefreshPrices,
+  onResetFeedPrice,
+  onResetAllPrices,
   onOptModeChange,
   onOptimize,
   onToggleFeed,
@@ -122,6 +136,41 @@ export default function FeedSelectorTable({
       </div>
 
       <div className="card-body">
+        {/* Piyasa Fiyatları Şeridi */}
+        <div className="market-price-bar">
+          <div className="market-price-info">
+            <span className={`market-dot ${livePriceCount > 0 ? 'live' : 'ref'}`} aria-hidden="true" />
+            <span>
+              <strong>Piyasa Fiyatları</strong> · {priceUpdatedAt}
+              {livePriceCount > 0 ? ` · ${livePriceCount} canlı borsa` : ' · Aralık 2026 ref.'}
+              {' · Elle düzenlediğiniz fiyatlar korunur'}
+            </span>
+          </div>
+          <div className="market-price-actions">
+            {customPriceCount > 0 && (
+              <button
+                type="button"
+                id="btn-reset-all-prices"
+                className="btn btn-ghost btn-xs"
+                onClick={onResetAllPrices}
+              >
+                <RotateCcw size={13} />
+                Özel Fiyatları Sıfırla ({customPriceCount})
+              </button>
+            )}
+            <button
+              type="button"
+              id="btn-refresh-prices"
+              className="btn btn-secondary btn-xs"
+              disabled={priceRefreshing}
+              onClick={onRefreshPrices}
+            >
+              <RefreshCw size={13} className={priceRefreshing ? 'spin' : ''} />
+              {priceRefreshing ? 'Güncelleniyor...' : 'İnternetten Güncelle'}
+            </button>
+          </div>
+        </div>
+
         {/* Hızlı Çiftlik Şablonları */}
         <div className="preset-bar">
           <span className="preset-label">Hızlı Yem Şablonu:</span>
@@ -287,18 +336,57 @@ export default function FeedSelectorTable({
                       </div>
                     </td>
                     <td className="num">
-                      <input
-                        type="number"
-                        className="table-input compact"
-                        aria-label={`${feed.name} fiyatı`}
-                        min={0}
-                        step={0.1}
-                        value={feed.pricePerKgAsFed}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v) && v >= 0) onPriceChange(feed.id, v);
-                        }}
-                      />
+                      <div className="price-cell-wrap">
+                        <input
+                          type="number"
+                          id={`price-${feed.id}`}
+                          className="table-input compact"
+                          aria-label={`${feed.name} fiyatı`}
+                          min={0}
+                          step={0.1}
+                          value={feed.pricePerKgAsFed}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v) && v >= 0) onPriceChange(feed.id, v);
+                          }}
+                        />
+                        <div className="price-origin-row">
+                          {feed.priceOrigin === 'custom' && !feed.isCustom ? (
+                            <>
+                              <span
+                                className="price-origin-badge custom"
+                                title="Sizin düzenlediğiniz özel fiyat"
+                              >
+                                Özel
+                              </span>
+                              <button
+                                type="button"
+                                id={`reset-price-${feed.id}`}
+                                className="price-reset-btn"
+                                title="Piyasa fiyatına döndür"
+                                aria-label={`${feed.name} fiyatını piyasa fiyatına döndür`}
+                                onClick={() => onResetFeedPrice(feed.id)}
+                              >
+                                <RotateCcw size={10} />
+                              </button>
+                            </>
+                          ) : feed.priceOrigin === 'live' ? (
+                            <span
+                              className="price-origin-badge live"
+                              title={`Canlı: ${feed.priceSource ?? 'İnternet'} (${feed.priceUpdatedAt ?? priceUpdatedAt})`}
+                            >
+                              Canlı · {feed.priceSource}
+                            </span>
+                          ) : (
+                            <span
+                              className="price-origin-badge reference"
+                              title={`${feed.priceSource ?? 'Piyasa Ref.'} (${feed.priceUpdatedAt ?? priceUpdatedAt})`}
+                            >
+                              {feed.isCustom ? 'Özel Yem' : 'Piyasa Ref.'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </td>
                     <td className="num">
                       <input
